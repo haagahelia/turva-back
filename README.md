@@ -174,10 +174,11 @@ GitHub Actions secrets `CSC_PROJECT` and `CSC_TOKEN` for the target Rahti projec
 and its access token.
 
 Add these additional GitHub Actions secrets to the `dev` environment:
-`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_HOST`, and
-`JWT_SECRET`. The `ENABLE_SWAGGER` and `TEST_DOMAIN` values are read from the
-GitHub Actions environment variables (`vars.ENABLE_SWAGGER` and
-`vars.TEST_DOMAIN`), not from secrets. During deployment, the workflow validates
+`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_HOST`,
+`JWT_SECRET`, `SMTP_USER`, and `SMTP_PASS`. The `ENABLE_SWAGGER`,
+`TEST_DOMAIN`, `SMTP_HOST`, `SMTP_PORT`, and `MAIL_FROM` values are read from
+the GitHub Actions environment variables (`vars.*`), not from secrets. See
+[Login emails](#login-emails) for the SMTP values. During deployment, the workflow validates
 that all required values exist, then creates or updates the
 `turva-back-secrets` secret in Rahti without embedding raw YAML values. The
 backend must be able to reach the configured database. Swagger is enabled only
@@ -185,6 +186,40 @@ when `ENABLE_SWAGGER=true`.
 
 The workflow caches npm packages, the version-pinned Rahti CLI, and Docker
 build layers between runs.
+
+### Login emails
+
+Users log in with a 6-digit code sent by email. The backend sends it through
+any SMTP server set with these variables:
+
+| Variable    | Example (Brevo)                    | Where           |
+| ----------- | ---------------------------------- | --------------- |
+| `SMTP_HOST` | `smtp-relay.brevo.com`             | GitHub variable |
+| `SMTP_PORT` | `587`                              | GitHub variable |
+| `MAIL_FROM` | `Turva <your.address@example.com>` | GitHub variable |
+| `SMTP_USER` | the SMTP login shown by Brevo      | GitHub secret   |
+| `SMTP_PASS` | a Brevo SMTP key                   | GitHub secret   |
+
+To get these values with [Brevo](https://www.brevo.com) (free plan, 300 emails
+per day):
+
+1. Create an account.
+2. In the sender settings, add and confirm the address used in `MAIL_FROM`.
+3. In the **SMTP & API** settings, create an SMTP key. The same page shows the
+   SMTP server, port and login.
+
+Without a domain of our own, the sender is a personal address, so the emails
+may land in the junk folder: check it when testing.
+
+In development, leave `SMTP_HOST` empty: the backend uses an
+[Ethereal](https://ethereal.email) test inbox, which accepts emails without
+delivering them, and prints a preview link for each email in its logs. In
+production (`NODE_ENV=production`, as in the Docker image), `SMTP_HOST` is
+required and the login email fails without it.
+
+The rules for the codes (10-minute expiry, single use, 5 tries, 3 codes per
+email per 15 minutes, per-IP limits) are in
+[src/auth/login-code.constants.ts](src/auth/login-code.constants.ts).
 
 ### Development test database
 

@@ -26,6 +26,10 @@ export const emailOtps = pgTable("email_otps", {
   otp_code: varchar("otp_code", { length: 255 }).notNull(),
   valid_until: timestamp("valid_until").notNull(),
   created_at: timestamp("created_at").defaultNow(),
+  // Number of verification tries on this code, including the successful one
+  attempts: integer("attempts").notNull().default(0),
+  // Set when the code is used to log in, so it cannot be used again
+  used_at: timestamp("used_at"),
 });
 
 export const organizations = pgTable("organization", {

@@ -2,18 +2,76 @@ import { createApp } from "./create-app";
 import request, { Response } from "supertest";
 import { pool } from "../src/config/db";
 import { INestApplication } from "@nestjs/common";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from "@jest/globals";
+import {
+  LOGIN_CODE_SENT_MESSAGE,
+  LOGIN_REQUESTS_PER_MINUTE,
+  MAX_LOGIN_CODE_ATTEMPTS,
+  MAX_LOGIN_CODES_PER_WINDOW,
+} from "../src/auth/login-code.constants";
+import { MailService } from "../src/services/mail.service";
+
+const EMAIL = "tester10@turva.back.fi";
+const USERNAME = "testerAccount1";
 
 let app: INestApplication;
+let sendLoginCode: jest.SpiedFunction<MailService["sendLoginCode"]>;
+
+const login = (body: Record<string, unknown>): Promise<Response> =>
+  request(app.getHttpServer()).post("/api/auth/login").send(body);
+
+const verify = (body: Record<string, unknown>): Promise<Response> =>
+  request(app.getHttpServer()).post("/api/auth/verify").send(body);
+
+/** Requests a login code and returns the code that would have been emailed. */
+const requestCode = async (): Promise<string> => {
+  const res = await login({ email: EMAIL, username: USERNAME });
+  expect(res.status).toBe(200);
+  const lastCall = sendLoginCode.mock.calls.at(-1);
+  if (!lastCall) throw new Error("No login email was sent");
+  return lastCall[1];
+};
+
+/** Any 6-digit code other than the given one. */
+const otherCode = (code: string): string =>
+  String(((Number(code) - 100000 + 1) % 900000) + 100000);
 
 beforeAll(async () => {
   app = await createApp();
+  await pool.query(
+    `INSERT INTO TurvaUser (organization_id, profile_name, email_address)
+     VALUES (1, $1, $2)
+     ON CONFLICT DO NOTHING`,
+    [USERNAME, EMAIL]
+  );
+});
+
+beforeEach(async () => {
+  // No real email is sent: the test reads the code from this spy instead
+  sendLoginCode = jest
+    .spyOn(app.get(MailService), "sendLoginCode")
+    .mockResolvedValue(undefined);
+  // Start every test with no codes, so the per-email limit does not carry over
+  await pool.query("DELETE FROM email_otps WHERE email = $1", [EMAIL]);
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 afterAll(async () => {
+  await pool.query("DELETE FROM email_otps WHERE email = $1", [EMAIL]);
   await app.close();
 });
-
-//TESTS WILL FAIL IF HARD CODED VALUES ARE WRONG OR USER USED IN TESTING IS NOT IN THE DATABASE
 
 describe("GET /api/ping", () => {
   it("should return pong", async () => {
@@ -23,158 +81,226 @@ describe("GET /api/ping", () => {
   });
 });
 
-// Run backend in docker or locally otherwise tests fail (lazy solution)
-// Login api test ------------------------------------------------------------------------------------------------------------------------
 describe("POST /api/auth/login", () => {
-  beforeAll(async () => {
-    await pool.query(`
-            INSERT INTO TurvaUser (organization_id, profile_name, email_address)
-            VALUES ( 1, 'testerAccount1', 'tester10@turva.back.fi')
-            ON CONFLICT DO NOTHING;
-          `);
-  });
-
   it("should fail without email", async () => {
-    const partialPayload = {
-      username: "tester",
-    };
-    const res: Response = await request(app.getHttpServer())
-      .post("/api/auth/login")
-      .send(partialPayload);
+    const res = await login({ username: "tester" });
 
     expect(res.status).toBe(400);
     expect(res.body.error).toBe("No email address received");
   });
 
   it("should fail without username", async () => {
-    const partialPayload = {
-      email: "tester@turva.back.fi",
-    };
-
-    const res: Response = await request(app.getHttpServer())
-      .post("/api/auth/login")
-      .send(partialPayload);
+    const res = await login({ email: "tester@turva.back.fi" });
 
     expect(res.status).toBe(400);
     expect(res.body.error).toBe("No username received");
   });
 
   it("should fail with invalid email domain", async () => {
-    const payload = {
-      email: "tester@test.com",
-      username: "tester",
-    };
-
-    const res: Response = await request(app.getHttpServer())
-      .post("/api/auth/login")
-      .send(payload);
+    const res = await login({ email: "tester@test.com", username: "tester" });
 
     expect(res.status).toBe(400);
     expect(res.body.error).toBe("Email address is not valid");
   });
 
-  it("should succeed with a valid email address", async () => {
-    const payload = {
-      email: "tester10@turva.back.fi",
-      username: "testerAccount1",
-    };
-
-    const res: Response = await request(app.getHttpServer())
-      .post("/api/auth/login")
-      .send(payload);
+  it("emails a 6-digit code for a matching username and email", async () => {
+    const res = await login({ email: EMAIL, username: USERNAME });
 
     expect(res.status).toBe(200);
-    expect(res.body.message).toBe("Login email sent to tester10@turva.back.fi");
+    expect(res.body.message).toBe(LOGIN_CODE_SENT_MESSAGE);
+    expect(sendLoginCode).toHaveBeenCalledWith(
+      EMAIL,
+      expect.stringMatching(/^\d{6}$/)
+    );
+  });
+
+  it("gives the same answer for an unknown account, without sending a code", async () => {
+    const res = await login({
+      email: "nobody@turva.back.fi",
+      username: "nobody",
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.message).toBe(LOGIN_CODE_SENT_MESSAGE);
+    expect(sendLoginCode).not.toHaveBeenCalled();
+  });
+
+  it("gives the same answer when the username does not own the email", async () => {
+    const res = await login({ email: EMAIL, username: "someone-else" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.message).toBe(LOGIN_CODE_SENT_MESSAGE);
+    expect(sendLoginCode).not.toHaveBeenCalled();
+  });
+
+  it("stops sending codes to an email after the limit, with the same answer", async () => {
+    for (let i = 0; i < MAX_LOGIN_CODES_PER_WINDOW; i++) {
+      await requestCode();
+    }
+    expect(sendLoginCode).toHaveBeenCalledTimes(MAX_LOGIN_CODES_PER_WINDOW);
+
+    const res = await login({ email: EMAIL, username: USERNAME });
+
+    expect(res.status).toBe(200);
+    expect(res.body.message).toBe(LOGIN_CODE_SENT_MESSAGE);
+    expect(sendLoginCode).toHaveBeenCalledTimes(MAX_LOGIN_CODES_PER_WINDOW);
+  });
+
+  it("does not store the code in clear text", async () => {
+    const code = await requestCode();
+
+    const { rows } = await pool.query(
+      "SELECT otp_code FROM email_otps WHERE email = $1",
+      [EMAIL]
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].otp_code).not.toBe(code);
+    expect(rows[0].otp_code).not.toContain(code);
   });
 });
 
-describe("POST api/auth/verify", () => {
-  beforeAll(async () => {});
-
-  it("Should fail without a pin", async () => {
-    const emptyPayload = {};
-
-    const res: Response = await request(app.getHttpServer())
-      .post("/api/auth/verify")
-      .send(emptyPayload);
+describe("POST /api/auth/verify", () => {
+  it("should fail without a code", async () => {
+    const res = await verify({});
 
     expect(res.status).toBe(400);
     expect(res.body.error).toBe("No verification code received.");
   });
 
-  it("should fail with a wrong pin", async () => {
-    const payload = {
-      email: "tester10@turva.back.fi",
-      username: "testerAccount1",
-      verificationCode: "123456",
-    };
+  it("should fail with a wrong code", async () => {
+    const code = await requestCode();
 
-    const res: Response = await request(app.getHttpServer())
-      .post("/api/auth/verify")
-      .send(payload);
+    const res = await verify({
+      email: EMAIL,
+      username: USERNAME,
+      verificationCode: otherCode(code),
+    });
 
     expect(res.status).toBe(401);
     expect(res.body.error).toBe("Code is invalid.");
   });
 
-  it("should pass with correct pin", async () => {
-    const consoleSpy: jest.SpyInstance = jest
-      .spyOn(console, "log")
-      .mockImplementation(() => {});
+  it("returns a token for the right code", async () => {
+    const code = await requestCode();
 
-    const res: Response = await request(app.getHttpServer())
-      .post("/api/auth/login")
-      .send({
-        email: "tester10@turva.back.fi",
-        username: "testerAccount1",
-      });
+    const res = await verify({
+      email: EMAIL,
+      username: USERNAME,
+      verificationCode: code,
+    });
 
     expect(res.status).toBe(200);
-    expect(consoleSpy).toHaveBeenCalled();
-
-    const pinCode: unknown = consoleSpy.mock.calls[2][0];
-
-    const payload = {
-      email: "tester10@turva.back.fi",
-      username: "testerAccount1",
-      verificationCode: pinCode,
-    };
-
-    const verifyRes: Response = await request(app.getHttpServer())
-      .post("/api/auth/verify")
-      .send(payload);
-
-    expect(verifyRes.status).toBe(200);
-    expect(verifyRes.body.message).toBe("Login successful!");
-    expect(verifyRes.body.token).not.toBeNull();
+    expect(res.body.message).toBe("Login successful!");
+    expect(typeof res.body.token).toBe("string");
   });
 
-  it("should fail with correct pin and wrong email", async () => {
-    const consoleSpy: jest.SpyInstance = jest
-      .spyOn(console, "log")
-      .mockImplementation(() => {});
+  it("accepts a code only once", async () => {
+    const code = await requestCode();
+    const body = { email: EMAIL, username: USERNAME, verificationCode: code };
 
-    const res: Response = await request(app.getHttpServer())
-      .post("/api/auth/login")
-      .send({
-        email: "tester10@turva.back.fi",
-        username: "testerAccount1",
-      });
+    expect((await verify(body)).status).toBe(200);
+    const second = await verify(body);
 
-    expect(res.status).toBe(200);
-    const pinCode: unknown = consoleSpy.mock.calls[0][0];
+    expect(second.status).toBe(401);
+    expect(second.body.error).toBe("Code is invalid.");
+  });
 
-    const payload = {
+  it("only accepts the latest code sent to the email", async () => {
+    const firstCode = await requestCode();
+    const latestCode = await requestCode();
+    if (firstCode === latestCode) return; // 1 in 900,000 chance
+
+    const res = await verify({
+      email: EMAIL,
+      username: USERNAME,
+      verificationCode: firstCode,
+    });
+
+    expect(res.status).toBe(401);
+  });
+
+  it(`blocks a code after ${MAX_LOGIN_CODE_ATTEMPTS} wrong tries`, async () => {
+    const code = await requestCode();
+    const wrong = { email: EMAIL, username: USERNAME };
+
+    for (let i = 0; i < MAX_LOGIN_CODE_ATTEMPTS; i++) {
+      const res = await verify({ ...wrong, verificationCode: otherCode(code) });
+      expect(res.status).toBe(401);
+    }
+    const res = await verify({ ...wrong, verificationCode: code });
+
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe("Code is invalid.");
+  });
+
+  it("rejects an expired code", async () => {
+    const code = await requestCode();
+    await pool.query(
+      "UPDATE email_otps SET valid_until = valid_until - interval '11 minutes' WHERE email = $1",
+      [EMAIL]
+    );
+
+    const res = await verify({
+      email: EMAIL,
+      username: USERNAME,
+      verificationCode: code,
+    });
+
+    expect(res.status).toBe(401);
+  });
+
+  it("rejects the right code with a username that does not own the email", async () => {
+    const code = await requestCode();
+
+    const res = await verify({
+      email: EMAIL,
+      username: "someone-else",
+      verificationCode: code,
+    });
+
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe("Code is invalid.");
+
+    // The code was not used up and still works for the real account
+    const retry = await verify({
+      email: EMAIL,
+      username: USERNAME,
+      verificationCode: code,
+    });
+    expect(retry.status).toBe(200);
+  });
+
+  it("rejects the right code with another email", async () => {
+    const code = await requestCode();
+
+    const res = await verify({
       email: "tester2@turva.back.fi",
       username: "testuser",
-      verificationCode: pinCode,
-    };
+      verificationCode: code,
+    });
 
-    const verifyRes: Response = await request(app.getHttpServer())
-      .post("/api/auth/verify")
-      .send(payload);
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe("Code is invalid.");
+  });
+});
 
-    expect(verifyRes.status).toBe(401);
-    expect(verifyRes.body.error).toBe("Code is invalid.");
+describe("Rate limit on the auth routes", () => {
+  beforeAll(() => {
+    process.env.THROTTLE_IN_TESTS = "true";
+  });
+
+  afterAll(() => {
+    delete process.env.THROTTLE_IN_TESTS;
+  });
+
+  it(`answers 429 after ${LOGIN_REQUESTS_PER_MINUTE} login requests in a minute from one address`, async () => {
+    const body = { email: "nobody@turva.back.fi", username: "nobody" };
+    for (let i = 0; i < LOGIN_REQUESTS_PER_MINUTE; i++) {
+      expect((await login(body)).status).toBe(200);
+    }
+
+    const res = await login(body);
+
+    expect(res.status).toBe(429);
   });
 });

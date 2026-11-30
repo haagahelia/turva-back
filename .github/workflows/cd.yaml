@@ -23,6 +23,9 @@ jobs:
       COMMIT_SHA: ${{ github.sha }}
       ENABLE_SWAGGER: ${{ vars.ENABLE_SWAGGER }}
       TEST_DOMAIN: ${{ vars.TEST_DOMAIN }}
+      SMTP_HOST: ${{ vars.SMTP_HOST }}
+      SMTP_PORT: ${{ vars.SMTP_PORT }}
+      MAIL_FROM: ${{ vars.MAIL_FROM }}
 
     steps:
       - name: Check out repository
@@ -45,6 +48,8 @@ jobs:
           POSTGRES_DB: ${{ secrets.POSTGRES_DB }}
           POSTGRES_HOST: ${{ secrets.POSTGRES_HOST }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
         run: |
           : "${CSC_PROJECT:?Missing CSC_PROJECT in the dev environment}"
           : "${CSC_TOKEN:?Missing CSC_TOKEN in the dev environment}"
@@ -55,6 +60,11 @@ jobs:
           : "${JWT_SECRET:?Missing JWT_SECRET in the dev environment}"
           : "${ENABLE_SWAGGER:?Missing ENABLE_SWAGGER in the dev environment variables}"
           : "${TEST_DOMAIN:?Missing TEST_DOMAIN in the dev environment variables}"
+          : "${SMTP_HOST:?Missing SMTP_HOST in the dev environment variables}"
+          : "${SMTP_PORT:?Missing SMTP_PORT in the dev environment variables}"
+          : "${MAIL_FROM:?Missing MAIL_FROM in the dev environment variables}"
+          : "${SMTP_USER:?Missing SMTP_USER in the dev environment}"
+          : "${SMTP_PASS:?Missing SMTP_PASS in the dev environment}"
 
       - name: Lint and build application
         run: |
@@ -113,11 +123,14 @@ jobs:
           POSTGRES_DB: ${{ secrets.POSTGRES_DB }}
           POSTGRES_HOST: ${{ secrets.POSTGRES_HOST }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
         run: |
           secret_env="$RUNNER_TEMP/turva-back-secrets.env"
           trap 'rm -f "$secret_env"' EXIT
-          printf 'POSTGRES_USER=%s\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=%s\nPOSTGRES_HOST=%s\nJWT_SECRET=%s\nTEST_DOMAIN=%s\n' \
-            "$POSTGRES_USER" "$POSTGRES_PASSWORD" "$POSTGRES_DB" "$POSTGRES_HOST" "$JWT_SECRET" "$TEST_DOMAIN" > "$secret_env"
+          printf 'POSTGRES_USER=%s\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=%s\nPOSTGRES_HOST=%s\nJWT_SECRET=%s\nTEST_DOMAIN=%s\nSMTP_HOST=%s\nSMTP_PORT=%s\nSMTP_USER=%s\nSMTP_PASS=%s\nMAIL_FROM=%s\n' \
+            "$POSTGRES_USER" "$POSTGRES_PASSWORD" "$POSTGRES_DB" "$POSTGRES_HOST" "$JWT_SECRET" "$TEST_DOMAIN" \
+            "$SMTP_HOST" "$SMTP_PORT" "$SMTP_USER" "$SMTP_PASS" "$MAIL_FROM" > "$secret_env"
           oc create secret generic turva-back-secrets \
             --from-env-file="$secret_env" \
             --dry-run=client -o yaml | oc apply -f -

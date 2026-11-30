@@ -42,7 +42,9 @@ This guide is a handoff for developers who need to continue working on the Turva
 - JWT signing via `@nestjs/jwt` and authentication via `@nestjs/passport` with
   `passport-jwt`
 - OTP hashing via `bcryptjs`
-- Email sending via `nodemailer` (Ethereal test SMTP)
+- Email sending via `nodemailer`: the SMTP server set with the `SMTP_*`
+  variables, or an Ethereal test inbox in development
+- Per-IP rate limits on the auth routes via `@nestjs/throttler`
 - OpenAPI documentation via `@nestjs/swagger`
 
 ## 3. Application Structure
@@ -192,9 +194,18 @@ Controller implementations are in [src/controllers](src/controllers).
 
 **OTP login flow**
 
-1. `POST /api/auth/login` validates user and sends OTP email.
-2. OTP is stored in `email_otps` as a bcrypt hash.
-3. `POST /api/auth/verify` validates OTP and issues JWT.
+1. `POST /api/auth/login` checks that the username and email belong to the
+   same account and emails a 6-digit code. It gives the same answer when they
+   do not match, so the form does not reveal which accounts exist.
+2. The code is stored in `email_otps` as a bcrypt hash. It expires after 10
+   minutes. At most 3 codes are sent to one email per 15 minutes.
+3. `POST /api/auth/verify` checks the username, then the latest code sent to
+   the email, and issues a JWT. A code works once and stops working after 5
+   wrong tries.
+4. Both routes are limited per IP address (5 and 10 requests per minute).
+
+The limits are set in
+[src/auth/login-code.constants.ts](src/auth/login-code.constants.ts).
 
 **JWT usage**
 
@@ -279,5 +290,6 @@ Controller implementations are in [src/controllers](src/controllers).
 - Infrastructure module: [src/infrastructure/infrastructure.module.ts](src/infrastructure/infrastructure.module.ts)
 - CORS config: [src/config/cors.ts](src/config/cors.ts)
 - JWT strategy: [src/auth/jwt.strategy.ts](src/auth/jwt.strategy.ts)
-- Email helper: [src/utils/emailer.ts](src/utils/emailer.ts)
+- Email service: [src/services/mail.service.ts](src/services/mail.service.ts)
+- Login code rules: [src/auth/login-code.constants.ts](src/auth/login-code.constants.ts)
 - Swagger setup: [src/app.ts](src/app.ts)

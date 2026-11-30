@@ -5,6 +5,7 @@ import {
 } from "@nestjs/common";
 import bcrypt from "bcryptjs";
 import type { AuthUser } from "../auth/auth-user";
+import { MAX_LOGIN_CODE_ATTEMPTS } from "../auth/login-code.constants";
 import { EmailOtpRepository } from "../database/repositories/email-otp.repository";
 import { UserRepository } from "../database/repositories/user.repository";
 
@@ -31,18 +32,34 @@ export class VerificationService {
     return decoded;
   }
 
+  /**
+   * Checks the latest login code sent to this email. A code works only once,
+   * before it expires, and stops working after MAX_LOGIN_CODE_ATTEMPTS tries.
+   */
   async verifyPin(email: string, pin: string): Promise<boolean> {
-    const result = await this.emailOtps.findLatestByEmail(email);
-    if (!result) {
+    if (!/^\d{6}$/.test(pin)) {
       return false;
     }
 
-    const { otp_code, valid_until } = result;
-    if (Date.now() > valid_until.getTime()) {
+    const latest = await this.emailOtps.findLatestByEmail(email);
+    if (!latest) {
       return false;
     }
 
-    return bcrypt.compare(pin, otp_code);
+    const hashedPin = await this.emailOtps.reserveAttempt(
+      latest.otp_id,
+      MAX_LOGIN_CODE_ATTEMPTS,
+      new Date()
+    );
+    if (!hashedPin) {
+      return false;
+    }
+
+    if (!(await bcrypt.compare(pin, hashedPin))) {
+      return false;
+    }
+
+    return this.emailOtps.markUsed(latest.otp_id, new Date());
   }
 
   async verifyUser(email: string, username: string): Promise<boolean> {
@@ -52,9 +69,6 @@ export class VerificationService {
     }
 
     const { profile_name, email_address } = result;
-    console.log(
-      "username " + profile_name + " email " + email_address.toString()
-    );
     if (!email_address || !profile_name) {
       return false;
     }

@@ -9,6 +9,7 @@ import {
 } from "@jest/globals";
 import { ForbiddenException } from "@nestjs/common";
 import bcrypt from "bcryptjs";
+import { MAX_LOGIN_CODE_ATTEMPTS } from "../auth/login-code.constants";
 import { EmailOtpRepository } from "../database/repositories/email-otp.repository";
 import { UserRepository } from "../database/repositories/user.repository";
 import { VerificationService } from "./verification.service";
@@ -20,6 +21,8 @@ describe("VerificationService", () => {
   };
   const emailOtps = {
     findLatestByEmail: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+    reserveAttempt: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+    markUsed: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
   };
   let service: VerificationService;
 
@@ -63,41 +66,75 @@ describe("VerificationService", () => {
     ).resolves.toBe(false);
   });
 
-  it("returns false when no OTP exists", async () => {
-    emailOtps.findLatestByEmail.mockResolvedValue(undefined);
-
-    await expect(
-      service.verifyPin("learner@example.com", "123456")
-    ).resolves.toBe(false);
-    expect(emailOtps.findLatestByEmail).toHaveBeenCalledWith(
-      "learner@example.com"
-    );
-  });
-
-  it("does not compare an expired OTP", async () => {
-    emailOtps.findLatestByEmail.mockResolvedValue({
-      otp_code: "hashed-pin",
-      valid_until: new Date(0),
+  describe("verifyPin", () => {
+    it("rejects a code that is not 6 digits without using an attempt", async () => {
+      await expect(
+        service.verifyPin("learner@example.com", "12ab")
+      ).resolves.toBe(false);
+      expect(emailOtps.findLatestByEmail).not.toHaveBeenCalled();
     });
-    const compare = jest.spyOn(bcrypt, "compare");
 
-    await expect(
-      service.verifyPin("learner@example.com", "123456")
-    ).resolves.toBe(false);
-    expect(compare).not.toHaveBeenCalled();
-  });
+    it("returns false when no code was sent to the email", async () => {
+      emailOtps.findLatestByEmail.mockResolvedValue(undefined);
 
-  it("compares the supplied PIN with an unexpired OTP", async () => {
-    emailOtps.findLatestByEmail.mockResolvedValue({
-      otp_code: "hashed-pin",
-      valid_until: new Date(Date.now() + 60_000),
+      await expect(
+        service.verifyPin("learner@example.com", "123456")
+      ).resolves.toBe(false);
+      expect(emailOtps.findLatestByEmail).toHaveBeenCalledWith(
+        "learner@example.com"
+      );
     });
-    jest.spyOn(bcrypt, "compare").mockResolvedValue(true as never);
 
-    await expect(
-      service.verifyPin("learner@example.com", "123456")
-    ).resolves.toBe(true);
-    expect(bcrypt.compare).toHaveBeenCalledWith("123456", "hashed-pin");
+    it("does not compare a code that is used, expired or out of attempts", async () => {
+      emailOtps.findLatestByEmail.mockResolvedValue({ otp_id: 7 });
+      emailOtps.reserveAttempt.mockResolvedValue(undefined);
+      const compare = jest.spyOn(bcrypt, "compare");
+
+      await expect(
+        service.verifyPin("learner@example.com", "123456")
+      ).resolves.toBe(false);
+      expect(emailOtps.reserveAttempt).toHaveBeenCalledWith(
+        7,
+        MAX_LOGIN_CODE_ATTEMPTS,
+        expect.any(Date)
+      );
+      expect(compare).not.toHaveBeenCalled();
+    });
+
+    it("keeps a wrong code unused", async () => {
+      emailOtps.findLatestByEmail.mockResolvedValue({ otp_id: 7 });
+      emailOtps.reserveAttempt.mockResolvedValue("hashed-pin");
+      jest.spyOn(bcrypt, "compare").mockResolvedValue(false as never);
+
+      await expect(
+        service.verifyPin("learner@example.com", "654321")
+      ).resolves.toBe(false);
+      expect(emailOtps.markUsed).not.toHaveBeenCalled();
+    });
+
+    it("accepts the right code and marks it as used", async () => {
+      emailOtps.findLatestByEmail.mockResolvedValue({ otp_id: 7 });
+      emailOtps.reserveAttempt.mockResolvedValue("hashed-pin");
+      jest.spyOn(bcrypt, "compare").mockResolvedValue(true as never);
+      emailOtps.markUsed.mockResolvedValue(true);
+
+      await expect(
+        service.verifyPin("learner@example.com", "123456")
+      ).resolves.toBe(true);
+      expect(bcrypt.compare).toHaveBeenCalledWith("123456", "hashed-pin");
+      expect(emailOtps.markUsed).toHaveBeenCalledWith(7, expect.any(Date));
+    });
+
+    it("rejects the right code when a parallel request already used it", async () => {
+      emailOtps.findLatestByEmail.mockResolvedValue({ otp_id: 7 });
+      emailOtps.reserveAttempt.mockResolvedValue("hashed-pin");
+      jest.spyOn(bcrypt, "compare").mockResolvedValue(true as never);
+      emailOtps.markUsed.mockResolvedValue(false);
+
+      await expect(
+        service.verifyPin("learner@example.com", "123456")
+      ).resolves.toBe(false);
+    });
   });
 
   it("requires an admin record for admin users", async () => {

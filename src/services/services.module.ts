@@ -3,6 +3,7 @@ import { RepositoriesModule } from "../database/repositories/repositories.module
 import { AuthService } from "./auth.service";
 import { CrisisTeamService } from "./crisis-team.service";
 import { InfoService } from "./info.service";
+import { MailService } from "./mail.service";
 import { PhysicalRewardService } from "./physical-reward.service";
 import { QuizResultService } from "./quiz-result.service";
 import { QuizService } from "./quiz.service";
@@ -17,6 +18,7 @@ import { WorldService } from "./world.service";
     AuthService,
     CrisisTeamService,
     InfoService,
+    MailService,
     PhysicalRewardService,
     QuizResultService,
     QuizService,
@@ -29,6 +31,7 @@ import { WorldService } from "./world.service";
     AuthService,
     CrisisTeamService,
     InfoService,
+    MailService,
     PhysicalRewardService,
     QuizResultService,
     QuizService,
