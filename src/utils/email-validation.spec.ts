@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "@jest/globals";
-import { validateEmail } from "./email-validation";
+import { normalizeEmail, validateEmail } from "./email-validation";
 
 describe("email validation", () => {
   const originalTestDomain = process.env.TEST_DOMAIN;
@@ -26,5 +26,17 @@ describe("email validation", () => {
 
     expect(validateEmail("learner@other.fi")).toBe(false);
     expect(validateEmail("learner@turva.back.fi")).toBe(true);
+  });
+
+  it("ignores the case of TEST_DOMAIN", () => {
+    process.env.TEST_DOMAIN = "Myy.Haaga-Helia.fi";
+
+    expect(validateEmail("learner@myy.haaga-helia.fi")).toBe(true);
+  });
+
+  it("normalizes an email by trimming it and making it lowercase", () => {
+    expect(normalizeEmail("  Learner@Myy.Haaga-Helia.FI ")).toBe(
+      "learner@myy.haaga-helia.fi"
+    );
   });
 });

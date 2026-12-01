@@ -34,6 +34,12 @@ export const createDrizzleMock = () => {
     insert: jest.fn(nextBuilder),
     update: jest.fn(nextBuilder),
     delete: jest.fn(nextBuilder),
+    execute: jest.fn(nextBuilder),
+    // Runs the callback with the same mock, like a transaction that commits
+    transaction: jest.fn(
+      (callback: (tx: unknown) => Promise<unknown>): Promise<unknown> =>
+        callback(db)
+    ),
   };
 
   return {

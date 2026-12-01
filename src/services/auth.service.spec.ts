@@ -11,6 +11,7 @@ import { ConflictException, Logger } from "@nestjs/common";
 import bcrypt from "bcryptjs";
 import {
   LOGIN_CODE_TTL_MINUTES,
+  LOGIN_CODE_WINDOW_MINUTES,
   MAX_LOGIN_CODES_PER_WINDOW,
 } from "../auth/login-code.constants";
 import { UserRepository } from "../database/repositories/user.repository";
@@ -24,7 +25,10 @@ const asyncMock = () => jest.fn<(...args: unknown[]) => Promise<unknown>>();
 
 describe("AuthService", () => {
   const users = { exists: asyncMock(), create: asyncMock() };
-  const emailOtps = { save: asyncMock(), countCreatedSince: asyncMock() };
+  const emailOtps = {
+    createIfUnderLimit: asyncMock(),
+    deleteById: asyncMock(),
+  };
   const verification = { verifyUser: asyncMock() };
   const mail = { sendLoginCode: asyncMock() };
   let service: AuthService;
@@ -75,7 +79,7 @@ describe("AuthService", () => {
   describe("requestLoginCode", () => {
     beforeEach(() => {
       verification.verifyUser.mockResolvedValue(true);
-      emailOtps.countCreatedSince.mockResolvedValue(0);
+      emailOtps.createIfUnderLimit.mockResolvedValue(9);
       jest.spyOn(pinGenerator, "generatePin").mockReturnValue("123456");
       jest.spyOn(bcrypt, "hash").mockResolvedValue("hashed-pin" as never);
     });
@@ -87,25 +91,28 @@ describe("AuthService", () => {
         "learner@example.com",
         "learner"
       );
-      expect(emailOtps.save).toHaveBeenCalledWith(
-        "learner@example.com",
-        "hashed-pin",
-        expect.any(Date),
-        expect.any(Date)
-      );
-      const [, , validUntil, createdAt] = emailOtps.save.mock.calls[0] as [
-        string,
-        string,
-        Date,
-        Date,
+      expect(emailOtps.createIfUnderLimit).toHaveBeenCalledWith({
+        email: "learner@example.com",
+        hashedPin: "hashed-pin",
+        validUntil: expect.any(Date),
+        createdAt: expect.any(Date),
+        windowStart: expect.any(Date),
+        maxPerWindow: MAX_LOGIN_CODES_PER_WINDOW,
+      });
+      const [code] = emailOtps.createIfUnderLimit.mock.calls[0] as [
+        { validUntil: Date; createdAt: Date; windowStart: Date },
       ];
-      expect(validUntil.getTime() - createdAt.getTime()).toBe(
+      expect(code.validUntil.getTime() - code.createdAt.getTime()).toBe(
         LOGIN_CODE_TTL_MINUTES * 60 * 1000
+      );
+      expect(code.createdAt.getTime() - code.windowStart.getTime()).toBe(
+        LOGIN_CODE_WINDOW_MINUTES * 60 * 1000
       );
       expect(mail.sendLoginCode).toHaveBeenCalledWith(
         "learner@example.com",
         "123456"
       );
+      expect(emailOtps.deleteById).not.toHaveBeenCalled();
     });
 
     it("does nothing when the username and email do not match", async () => {
@@ -114,23 +121,21 @@ describe("AuthService", () => {
       await expect(
         service.requestLoginCode("learner@example.com", "someone-else")
       ).resolves.toBeUndefined();
-      expect(emailOtps.save).not.toHaveBeenCalled();
+      expect(emailOtps.createIfUnderLimit).not.toHaveBeenCalled();
       expect(mail.sendLoginCode).not.toHaveBeenCalled();
     });
 
-    it("sends no new code once the email reached its limit", async () => {
-      emailOtps.countCreatedSince.mockResolvedValue(MAX_LOGIN_CODES_PER_WINDOW);
+    it("sends no email once the email reached its limit", async () => {
+      emailOtps.createIfUnderLimit.mockResolvedValue(undefined);
 
       await expect(
         service.requestLoginCode("learner@example.com", "learner")
       ).resolves.toBeUndefined();
-      expect(emailOtps.save).not.toHaveBeenCalled();
       expect(mail.sendLoginCode).not.toHaveBeenCalled();
     });
 
-    it("does not fail or log the code when the email cannot be sent", async () => {
+    it("deletes the code without logging it when the email cannot be sent", async () => {
       mail.sendLoginCode.mockRejectedValue(new Error("SMTP down"));
-
       const errorLog = jest
         .spyOn(Logger.prototype, "error")
         .mockImplementation(() => {});
@@ -139,11 +144,20 @@ describe("AuthService", () => {
         service.requestLoginCode("learner@example.com", "learner")
       ).resolves.toBeUndefined();
 
-      const errorLogs = errorLog.mock.calls;
-      expect(errorLogs).toEqual([
+      expect(emailOtps.deleteById).toHaveBeenCalledWith(9);
+      expect(errorLog.mock.calls).toEqual([
         ["Could not send the login email: SMTP down"],
       ]);
-      expect(JSON.stringify(errorLogs)).not.toContain("123456");
+      expect(JSON.stringify(errorLog.mock.calls)).not.toContain("123456");
+    });
+
+    it("still answers when the unsent code cannot be deleted", async () => {
+      mail.sendLoginCode.mockRejectedValue(new Error("SMTP down"));
+      emailOtps.deleteById.mockRejectedValue(new Error("database down"));
+
+      await expect(
+        service.requestLoginCode("learner@example.com", "learner")
+      ).resolves.toBeUndefined();
     });
   });
 });

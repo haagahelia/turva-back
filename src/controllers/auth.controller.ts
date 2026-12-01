@@ -17,7 +17,7 @@ import {
 } from "../auth/login-code.constants";
 import { ApiBody, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 
-import { validateEmail } from "../utils/email-validation";
+import { normalizeEmail, validateEmail } from "../utils/email-validation";
 import { AuthService } from "../services/auth.service";
 import { VerificationService } from "../services/verification.service";
 
@@ -66,11 +66,16 @@ export class AuthController {
   @ApiResponse({ status: 429, description: "Too many requests" })
   async registerUser(@Body() body: Record<string, any>) {
     const username = body.username;
-    const userEmail = body.email;
     const organizationId = body.organizationId;
-    if (!userEmail || !username || !organizationId) {
+    if (
+      typeof body.email !== "string" ||
+      !body.email.trim() ||
+      !username ||
+      !organizationId
+    ) {
       throw new BadRequestException({ error: "Required fields missing" });
     }
+    const userEmail = normalizeEmail(body.email);
     const isValidEmail = validateEmail(userEmail);
     if (!isValidEmail) {
       throw new BadRequestException({ error: "Wrong email address" });
@@ -108,14 +113,14 @@ export class AuthController {
   @ApiResponse({ status: 400, description: "No email received or not valid" })
   @ApiResponse({ status: 429, description: "Too many requests" })
   async requestLoginCode(@Body() body: Record<string, any>) {
-    const userEmail = body.email;
     const username = body.username;
     if (!username || typeof username !== "string") {
       throw new BadRequestException({ error: "No username received" });
     }
-    if (!userEmail || typeof userEmail !== "string") {
+    if (typeof body.email !== "string" || !body.email.trim()) {
       throw new BadRequestException({ error: "No email address received" });
     }
+    const userEmail = normalizeEmail(body.email);
     const isValidEmail = validateEmail(userEmail);
     if (!isValidEmail) {
       throw new BadRequestException({ error: "Email address is not valid" });
@@ -175,20 +180,25 @@ export class AuthController {
 
     // Check the username first, so the token always names the account that
     // owns this email: a valid code for the email is not enough on its own.
-    const userMatches = await this.verification.verifyUser(email, username);
-    if (!userMatches) {
+    const user = await this.verification.findLoginUser(email, username);
+    if (!user) {
       throw invalidCode;
     }
 
     const isVerified = await this.verification.verifyPin(
-      email,
+      normalizeEmail(email),
       verificationCode
     );
     if (!isVerified) {
       throw invalidCode;
     }
 
-    const token = this.jwt.sign({ email, username });
+    // Use the values stored for the account, which the admin and profile
+    // checks compare the token with.
+    const token = this.jwt.sign({
+      email: user.email_address,
+      username: user.profile_name,
+    });
     return {
       message: "Login successful!",
       token: token,

@@ -50,24 +50,21 @@ export class AuthService {
     }
 
     const now = new Date();
-    const windowStart = new Date(
-      now.getTime() - LOGIN_CODE_WINDOW_MINUTES * MINUTE_MS
-    );
-    const recentCodes = await this.emailOtps.countCreatedSince(
+    const pin = generatePin();
+    const otpId = await this.emailOtps.createIfUnderLimit({
       email,
-      windowStart
-    );
-    if (recentCodes >= MAX_LOGIN_CODES_PER_WINDOW) {
+      hashedPin: await bcrypt.hash(pin, 12),
+      validUntil: new Date(now.getTime() + LOGIN_CODE_TTL_MINUTES * MINUTE_MS),
+      createdAt: now,
+      windowStart: new Date(
+        now.getTime() - LOGIN_CODE_WINDOW_MINUTES * MINUTE_MS
+      ),
+      maxPerWindow: MAX_LOGIN_CODES_PER_WINDOW,
+    });
+    if (otpId === undefined) {
       this.logger.warn("Login code limit reached for an email address");
       return;
     }
-
-    const pin = generatePin();
-    const validUntil = new Date(
-      now.getTime() + LOGIN_CODE_TTL_MINUTES * MINUTE_MS
-    );
-    const hashedPin = await bcrypt.hash(pin, 12);
-    await this.emailOtps.save(email, hashedPin, validUntil, now);
 
     try {
       await this.mail.sendLoginCode(email, pin);
@@ -75,6 +72,18 @@ export class AuthService {
       // Never log the code itself, only why the email could not be sent
       const reason = err instanceof Error ? err.message : String(err);
       this.logger.error(`Could not send the login email: ${reason}`);
+      // The user never got this code: remove it so it does not count toward
+      // the per-email limit, and so the previous code stays the latest one.
+      await this.discardCode(otpId);
+    }
+  }
+
+  private async discardCode(otpId: number): Promise<void> {
+    try {
+      await this.emailOtps.deleteById(otpId);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      this.logger.error(`Could not delete an unsent login code: ${reason}`);
     }
   }
 }

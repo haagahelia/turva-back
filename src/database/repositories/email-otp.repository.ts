@@ -7,18 +7,68 @@ import { emailOtps } from "../schema";
 export class EmailOtpRepository {
   constructor(private readonly database: DatabaseService) {}
 
-  async save(
-    email: string,
-    hashedPin: string,
-    validUntil: Date,
-    createdAt: Date
-  ) {
-    await this.database.db.insert(emailOtps).values({
-      email,
-      otp_code: hashedPin,
-      valid_until: validUntil,
-      created_at: createdAt,
+  /**
+   * Saves a new code unless this email already got `maxPerWindow` codes since
+   * `windowStart`. Returns the new code's id, or undefined when the limit is
+   * reached.
+   *
+   * Counting and saving run in one transaction that holds a lock on this
+   * email, so parallel requests for the same email wait for each other and
+   * cannot both pass the count. The same transaction deletes this email's
+   * codes that expired before the window: they can no longer be used or count
+   * toward the limit.
+   */
+  async createIfUnderLimit(code: {
+    email: string;
+    hashedPin: string;
+    validUntil: Date;
+    createdAt: Date;
+    windowStart: Date;
+    maxPerWindow: number;
+  }): Promise<number | undefined> {
+    return this.database.db.transaction(async (tx) => {
+      // Released automatically at the end of the transaction
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${code.email}, 0))`
+      );
+
+      await tx
+        .delete(emailOtps)
+        .where(
+          and(
+            eq(emailOtps.email, code.email),
+            lt(emailOtps.valid_until, code.windowStart)
+          )
+        );
+
+      const [recent] = await tx
+        .select({ value: count() })
+        .from(emailOtps)
+        .where(
+          and(
+            eq(emailOtps.email, code.email),
+            gte(emailOtps.created_at, code.windowStart)
+          )
+        );
+      if ((recent?.value ?? 0) >= code.maxPerWindow) {
+        return undefined;
+      }
+
+      const [created] = await tx
+        .insert(emailOtps)
+        .values({
+          email: code.email,
+          otp_code: code.hashedPin,
+          valid_until: code.validUntil,
+          created_at: code.createdAt,
+        })
+        .returning({ otp_id: emailOtps.otp_id });
+      return created?.otp_id;
     });
+  }
+
+  async deleteById(otpId: number): Promise<void> {
+    await this.database.db.delete(emailOtps).where(eq(emailOtps.otp_id, otpId));
   }
 
   async findLatestByEmail(email: string) {
@@ -29,14 +79,6 @@ export class EmailOtpRepository {
       .orderBy(desc(emailOtps.created_at), desc(emailOtps.otp_id))
       .limit(1);
     return otp;
-  }
-
-  async countCreatedSince(email: string, since: Date): Promise<number> {
-    const [row] = await this.database.db
-      .select({ value: count() })
-      .from(emailOtps)
-      .where(and(eq(emailOtps.email, email), gte(emailOtps.created_at, since)));
-    return row?.value ?? 0;
   }
 
   /**

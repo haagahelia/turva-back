@@ -55,6 +55,20 @@ describe("VerificationService", () => {
     expect(users.findByUsername).toHaveBeenCalledWith("learner");
   });
 
+  it("matches the email without case or surrounding spaces and returns the stored values", async () => {
+    users.findByUsername.mockResolvedValue({
+      profile_name: "learner",
+      email_address: "Learner@Example.com",
+    });
+
+    await expect(
+      service.findLoginUser(" learner@example.COM ", "learner")
+    ).resolves.toEqual({
+      profile_name: "learner",
+      email_address: "Learner@Example.com",
+    });
+  });
+
   it("rejects a user whose email does not match", async () => {
     users.findByUsername.mockResolvedValue({
       profile_name: "learner",

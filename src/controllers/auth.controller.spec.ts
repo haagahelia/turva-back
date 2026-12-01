@@ -26,11 +26,15 @@ describe("AuthController", () => {
     requestLoginCode: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
   };
   const verificationService = {
-    verifyUser: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
+    findLoginUser: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
     verifyPin: jest.fn<(...args: unknown[]) => Promise<unknown>>(),
   };
   const jwt = {
     sign: jest.fn<(...args: unknown[]) => string>(),
+  };
+  const storedUser = {
+    email_address: "learner@example.com",
+    profile_name: "learner",
   };
   let controller: AuthController;
 
@@ -152,7 +156,7 @@ describe("AuthController", () => {
   });
 
   it("returns a token for a verified login code", async () => {
-    verificationService.verifyUser.mockResolvedValue(true);
+    verificationService.findLoginUser.mockResolvedValue(storedUser);
     verificationService.verifyPin.mockResolvedValue(true);
     jwt.sign.mockReturnValue("test-token");
 
@@ -177,7 +181,7 @@ describe("AuthController", () => {
   });
 
   it("rejects an invalid login code", async () => {
-    verificationService.verifyUser.mockResolvedValue(true);
+    verificationService.findLoginUser.mockResolvedValue(storedUser);
     verificationService.verifyPin.mockResolvedValue(false);
 
     await expect(
@@ -191,7 +195,7 @@ describe("AuthController", () => {
   });
 
   it("rejects a username that does not own the email, without using the code", async () => {
-    verificationService.verifyUser.mockResolvedValue(false);
+    verificationService.findLoginUser.mockResolvedValue(undefined);
 
     await expect(
       controller.verifyLoginCode({
@@ -208,6 +212,61 @@ describe("AuthController", () => {
     await expect(
       controller.verifyLoginCode({ verificationCode: "123456" })
     ).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(verificationService.verifyUser).not.toHaveBeenCalled();
+    expect(verificationService.findLoginUser).not.toHaveBeenCalled();
+  });
+
+  it("normalizes the email and signs the token with the stored account values", async () => {
+    verificationService.findLoginUser.mockResolvedValue({
+      email_address: "Learner@Example.com",
+      profile_name: "learner",
+    });
+    verificationService.verifyPin.mockResolvedValue(true);
+    jwt.sign.mockReturnValue("test-token");
+
+    await controller.verifyLoginCode({
+      email: "  LEARNER@example.com ",
+      username: "learner",
+      verificationCode: "123456",
+    });
+
+    expect(verificationService.verifyPin).toHaveBeenCalledWith(
+      "learner@example.com",
+      "123456"
+    );
+    expect(jwt.sign).toHaveBeenCalledWith({
+      email: "Learner@Example.com",
+      username: "learner",
+    });
+  });
+
+  it("normalizes the email before asking for a login code", async () => {
+    jest.spyOn(emailValidation, "validateEmail").mockReturnValue(true);
+
+    await controller.requestLoginCode({
+      username: "learner",
+      email: "  Learner@Example.COM ",
+    });
+
+    expect(auth.requestLoginCode).toHaveBeenCalledWith(
+      "learner@example.com",
+      "learner"
+    );
+  });
+
+  it("stores a normalized email at registration", async () => {
+    jest.spyOn(emailValidation, "validateEmail").mockReturnValue(true);
+    auth.registerUser.mockResolvedValue(undefined);
+
+    await controller.registerUser({
+      username: "learner",
+      email: " Learner@Example.com",
+      organizationId: 1,
+    });
+
+    expect(auth.registerUser).toHaveBeenCalledWith(
+      1,
+      "learner",
+      "learner@example.com"
+    );
   });
 });

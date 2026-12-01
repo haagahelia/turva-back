@@ -2,6 +2,7 @@ import { createApp } from "./create-app";
 import request, { Response } from "supertest";
 import { pool } from "../src/config/db";
 import { INestApplication } from "@nestjs/common";
+import { JwtService } from "@nestjs/jwt";
 import {
   afterAll,
   afterEach,
@@ -157,9 +158,99 @@ describe("POST /api/auth/login", () => {
     expect(rows[0].otp_code).not.toBe(code);
     expect(rows[0].otp_code).not.toContain(code);
   });
+
+  it("keeps the per-email limit when requests arrive at the same time", async () => {
+    const parallelRequests = MAX_LOGIN_CODES_PER_WINDOW + 3;
+
+    const responses = await Promise.all(
+      Array.from({ length: parallelRequests }, () =>
+        login({ email: EMAIL, username: USERNAME })
+      )
+    );
+
+    expect(responses.map((res) => res.status)).toEqual(
+      Array(parallelRequests).fill(200)
+    );
+    expect(sendLoginCode).toHaveBeenCalledTimes(MAX_LOGIN_CODES_PER_WINDOW);
+    const { rows } = await pool.query(
+      "SELECT count(*)::int AS codes FROM email_otps WHERE email = $1",
+      [EMAIL]
+    );
+    expect(rows[0].codes).toBe(MAX_LOGIN_CODES_PER_WINDOW);
+  });
+
+  it("does not count codes that could not be emailed", async () => {
+    sendLoginCode.mockRejectedValue(new Error("SMTP down"));
+    for (let i = 0; i < MAX_LOGIN_CODES_PER_WINDOW; i++) {
+      expect((await login({ email: EMAIL, username: USERNAME })).status).toBe(
+        200
+      );
+    }
+    const { rows } = await pool.query(
+      "SELECT count(*)::int AS codes FROM email_otps WHERE email = $1",
+      [EMAIL]
+    );
+    expect(rows[0].codes).toBe(0);
+
+    // Once the email service works again, the user can still get a code
+    sendLoginCode.mockResolvedValue(undefined);
+    const code = await requestCode();
+    const res = await verify({
+      email: EMAIL,
+      username: USERNAME,
+      verificationCode: code,
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it("deletes the email's codes that expired before the limit window", async () => {
+    await pool.query(
+      `INSERT INTO email_otps (email, otp_code, valid_until, created_at)
+       VALUES ($1, 'old-hash', now() - interval '1 day', now() - interval '1 day')`,
+      [EMAIL]
+    );
+
+    await requestCode();
+
+    const { rows } = await pool.query(
+      "SELECT otp_code FROM email_otps WHERE email = $1",
+      [EMAIL]
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].otp_code).not.toBe("old-hash");
+  });
+
+  it("accepts an email with other letter case or surrounding spaces", async () => {
+    const res = await login({
+      email: `  ${EMAIL.toUpperCase()} `,
+      username: USERNAME,
+    });
+
+    expect(res.status).toBe(200);
+    expect(sendLoginCode).toHaveBeenCalledWith(
+      EMAIL,
+      expect.stringMatching(/^\d{6}$/)
+    );
+  });
 });
 
 describe("POST /api/auth/verify", () => {
+  it("accepts an email with other letter case and puts the stored email in the token", async () => {
+    const code = await requestCode();
+
+    const res = await verify({
+      email: ` ${EMAIL.toUpperCase()}`,
+      username: USERNAME,
+      verificationCode: code,
+    });
+
+    expect(res.status).toBe(200);
+    expect(app.get(JwtService).decode(res.body.token)).toMatchObject({
+      email: EMAIL,
+      username: USERNAME,
+    });
+  });
+
   it("should fail without a code", async () => {
     const res = await verify({});
 

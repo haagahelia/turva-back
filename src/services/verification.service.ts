@@ -8,6 +8,7 @@ import type { AuthUser } from "../auth/auth-user";
 import { MAX_LOGIN_CODE_ATTEMPTS } from "../auth/login-code.constants";
 import { EmailOtpRepository } from "../database/repositories/email-otp.repository";
 import { UserRepository } from "../database/repositories/user.repository";
+import { normalizeEmail } from "../utils/email-validation";
 
 @Injectable()
 export class VerificationService {
@@ -62,17 +63,31 @@ export class VerificationService {
     return this.emailOtps.markUsed(latest.otp_id, new Date());
   }
 
-  async verifyUser(email: string, username: string): Promise<boolean> {
+  /**
+   * Returns the account when the username exists and its email matches,
+   * ignoring case and surrounding spaces. The returned values are the ones
+   * stored in the database, which older accounts may have in mixed case.
+   */
+  async findLoginUser(
+    email: string,
+    username: string
+  ): Promise<{ email_address: string; profile_name: string } | undefined> {
     const result = await this.users.findByUsername(username);
-    if (!result) {
-      return false;
+    if (!result?.email_address || !result.profile_name) {
+      return undefined;
     }
 
     const { profile_name, email_address } = result;
-    if (!email_address || !profile_name) {
-      return false;
+    if (
+      username !== profile_name ||
+      normalizeEmail(email) !== normalizeEmail(email_address)
+    ) {
+      return undefined;
     }
+    return { email_address, profile_name };
+  }
 
-    return username === profile_name && email === email_address;
+  async verifyUser(email: string, username: string): Promise<boolean> {
+    return (await this.findLoginUser(email, username)) !== undefined;
   }
 }

@@ -1,5 +1,5 @@
 {
-  "id": "76fc9841-5ab9-4701-bd9e-9fa149520abf",
+  "id": "6a630b82-9b95-4015-b033-3d5246612623",
   "prevId": "8478b3ed-c95c-4b31-b4e2-9b16246996c7",
   "version": "7",
   "dialect": "postgresql",
@@ -323,7 +323,29 @@
           "notNull": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "email_otps_email_created_idx": {
+          "name": "email_otps_email_created_idx",
+          "columns": [
+            {
+              "expression": "email",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},

@@ -204,6 +204,12 @@ Controller implementations are in [src/controllers](src/controllers).
    wrong tries.
 4. Both routes are limited per IP address (5 and 10 requests per minute).
 
+Email addresses are trimmed and lowercased at registration, login and
+verification. Saving a code, counting the codes of an email and deleting its
+expired codes run in one transaction that locks that email, so parallel
+requests cannot go over the limit. When the email cannot be sent, the new code
+is deleted and does not count toward the limit.
+
 The limits are set in
 [src/auth/login-code.constants.ts](src/auth/login-code.constants.ts).
 
