@@ -1,5 +1,6 @@
 import {
   check,
+  index,
   integer,
   json,
   pgTable,
@@ -20,13 +21,27 @@ export const info = pgTable("info", {
   created_at: timestamp("created_at").defaultNow(),
 });
 
-export const emailOtps = pgTable("email_otps", {
-  otp_id: serial("otp_id").primaryKey(),
-  email: varchar("email", { length: 255 }).notNull(),
-  otp_code: varchar("otp_code", { length: 255 }).notNull(),
-  valid_until: timestamp("valid_until").notNull(),
-  created_at: timestamp("created_at").defaultNow(),
-});
+export const emailOtps = pgTable(
+  "email_otps",
+  {
+    otp_id: serial("otp_id").primaryKey(),
+    email: varchar("email", { length: 255 }).notNull(),
+    otp_code: varchar("otp_code", { length: 255 }).notNull(),
+    valid_until: timestamp("valid_until").notNull(),
+    created_at: timestamp("created_at").defaultNow(),
+    // Number of verification tries on this code, including the successful one
+    attempts: integer("attempts").notNull().default(0),
+    // Set when the code is used to log in, so it cannot be used again
+    used_at: timestamp("used_at"),
+  },
+  (table) => [
+    // Login looks up the latest codes of one email: keep that fast as the table grows
+    index("email_otps_email_created_idx").on(
+      table.email,
+      table.created_at.desc()
+    ),
+  ]
+);
 
 export const organizations = pgTable("organization", {
   organization_id: serial("organization_id").primaryKey(),

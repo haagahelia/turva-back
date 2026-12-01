@@ -5,22 +5,30 @@ import {
   BadRequestException,
   Post,
   UnauthorizedException,
+  UseGuards,
 } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
+import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
 import { Public } from "../auth/decorators/public.decorator";
+import {
+  LOGIN_CODE_SENT_MESSAGE,
+  LOGIN_REQUESTS_PER_MINUTE,
+  VERIFY_REQUESTS_PER_MINUTE,
+} from "../auth/login-code.constants";
 import { ApiBody, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 
-import { generatePin } from "../utils/pinGenerator";
-import bcrypt from "bcryptjs";
-import { validateEmail } from "../utils/email-validation";
-import { sendEmail } from "../utils/emailer";
+import { normalizeEmail, validateEmail } from "../utils/email-validation";
 import { AuthService } from "../services/auth.service";
 import { VerificationService } from "../services/verification.service";
+
+const ONE_MINUTE_MS = 60 * 1000;
 
 // TODO?: Add email confirmation before completing register??
 @Controller("auth")
 @ApiTags("Login")
 @Public()
+// Limits requests per IP address (see ThrottlerModule in app.module.ts)
+@UseGuards(ThrottlerGuard)
 export class AuthController {
   constructor(
     private readonly auth: AuthService,
@@ -55,13 +63,19 @@ export class AuthController {
     status: 409,
     description: "Email or username already in use",
   })
+  @ApiResponse({ status: 429, description: "Too many requests" })
   async registerUser(@Body() body: Record<string, any>) {
     const username = body.username;
-    const userEmail = body.email;
     const organizationId = body.organizationId;
-    if (!userEmail || !username || !organizationId) {
+    if (
+      typeof body.email !== "string" ||
+      !body.email.trim() ||
+      !username ||
+      !organizationId
+    ) {
       throw new BadRequestException({ error: "Required fields missing" });
     }
+    const userEmail = normalizeEmail(body.email);
     const isValidEmail = validateEmail(userEmail);
     if (!isValidEmail) {
       throw new BadRequestException({ error: "Wrong email address" });
@@ -72,10 +86,14 @@ export class AuthController {
 
   @HttpCode(200)
   @Post("/login")
+  @Throttle({
+    default: { limit: LOGIN_REQUESTS_PER_MINUTE, ttl: ONE_MINUTE_MS },
+  })
   @ApiOperation({
     summary: "Email based login",
     description:
-      "Sends a code to the supplied email address for login and saves it to the database",
+      "Emails a one-time login code when the username and email match an account. " +
+      "The response is the same whether or not they match.",
   })
   @ApiBody({
     description: "User email and username",
@@ -88,52 +106,40 @@ export class AuthController {
       },
     },
   })
-  @ApiResponse({ status: 200, description: "Email sent" })
+  @ApiResponse({
+    status: 200,
+    description: "Request accepted. A code is sent if the account exists",
+  })
   @ApiResponse({ status: 400, description: "No email received or not valid" })
-  @ApiResponse({ status: 401, description: "Invalid credentials" })
+  @ApiResponse({ status: 429, description: "Too many requests" })
   async requestLoginCode(@Body() body: Record<string, any>) {
-    const userEmail = body.email;
     const username = body.username;
-    console.log("email: " + userEmail);
-    if (!username) {
+    if (!username || typeof username !== "string") {
       throw new BadRequestException({ error: "No username received" });
     }
-    if (!userEmail) {
+    if (typeof body.email !== "string" || !body.email.trim()) {
       throw new BadRequestException({ error: "No email address received" });
     }
+    const userEmail = normalizeEmail(body.email);
     const isValidEmail = validateEmail(userEmail);
     if (!isValidEmail) {
       throw new BadRequestException({ error: "Email address is not valid" });
     }
-    const verifyStatus = await this.verification.verifyUser(
-      userEmail,
-      username
-    );
-    if (verifyStatus) {
-      const oneTimePin = generatePin();
-      const createdAt = new Date();
-      const validUntil = new Date(createdAt.getTime() + 30 * 60 * 1000);
-      const hashedPin = await bcrypt.hash(oneTimePin, 12);
-      await this.auth.saveLoginCode(
-        userEmail,
-        hashedPin,
-        validUntil,
-        createdAt
-      );
-      console.log(oneTimePin);
-      await sendEmail(userEmail, oneTimePin);
-      return { message: "Login email sent to " + userEmail };
-    } else {
-      throw new UnauthorizedException({ error: "Invalid credentials" });
-    }
+
+    await this.auth.requestLoginCode(userEmail, username);
+    return { message: LOGIN_CODE_SENT_MESSAGE };
   }
 
   @HttpCode(200)
   @Post("/verify")
+  @Throttle({
+    default: { limit: VERIFY_REQUESTS_PER_MINUTE, ttl: ONE_MINUTE_MS },
+  })
   @ApiOperation({
     summary: "Login token",
     description:
-      "Verifies the email login code and returns a JWT token when the code and email match",
+      "Returns a JWT token when the code is the latest one sent to this email and the username matches the account. " +
+      "A code expires after 10 minutes, works once, and stops working after 5 wrong tries.",
   })
   @ApiBody({
     description: "Verification code",
@@ -143,13 +149,14 @@ export class AuthController {
       properties: {
         email: { type: "string", example: "example@school.fi" },
         username: { type: "string", example: "learner" },
-        verificationCode: { type: "string", example: "code" },
+        verificationCode: { type: "string", example: "123456" },
       },
     },
   })
   @ApiResponse({ status: 200, description: "Login successful" })
   @ApiResponse({ status: 400, description: "No verification code received" })
   @ApiResponse({ status: 401, description: "Code is invalid" })
+  @ApiResponse({ status: 429, description: "Too many requests" })
   async verifyLoginCode(@Body() body: Record<string, any>) {
     const email = body.email;
     const username = body.username;
@@ -160,18 +167,41 @@ export class AuthController {
       });
     }
 
+    const invalidCode = new UnauthorizedException({
+      error: "Code is invalid.",
+    });
+    if (
+      typeof email !== "string" ||
+      typeof username !== "string" ||
+      typeof verificationCode !== "string"
+    ) {
+      throw invalidCode;
+    }
+
+    // Check the username first, so the token always names the account that
+    // owns this email: a valid code for the email is not enough on its own.
+    const user = await this.verification.findLoginUser(email, username);
+    if (!user) {
+      throw invalidCode;
+    }
+
     const isVerified = await this.verification.verifyPin(
-      email,
+      normalizeEmail(email),
       verificationCode
     );
-
-    if (isVerified) {
-      const token = this.jwt.sign({ email, username });
-      return {
-        message: "Login successful!",
-        token: token,
-      };
+    if (!isVerified) {
+      throw invalidCode;
     }
-    throw new UnauthorizedException({ error: "Code is invalid." });
+
+    // Use the values stored for the account, which the admin and profile
+    // checks compare the token with.
+    const token = this.jwt.sign({
+      email: user.email_address,
+      username: user.profile_name,
+    });
+    return {
+      message: "Login successful!",
+      token: token,
+    };
   }
 }
