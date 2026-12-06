@@ -5,6 +5,7 @@ Backend API server for the TurvaOppi
 ## Documentation
 
 - Project guide: [ProjectGuide.md](ProjectGuide.md)
+- Handover for the whole TurvaOppi system (all repositories, access, next steps): [kb/HANDOVER.md](https://github.com/haagahelia/kb/blob/main/HANDOVER.md)
 
 ## Project Setup
 
